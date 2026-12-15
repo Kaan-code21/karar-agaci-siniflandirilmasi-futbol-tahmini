@@ -158,9 +158,13 @@ min_samples_leaf   = 1
 |---|---|
 | Eğitilmiş modelin amacı ve metrik özeti | Veri önizleme, eksik değerler ve grafikler |
 
-| Model Sonuçları | Maç Sonucu Tahmini |
+| Model Sonuçları | Özellik Analizi |
 |---|---|
-| Confusion matrix ve karar ağacı | Kullanıcıdan maç istatistikleri alır |
+| Confusion matrix, metrikler ve karar ağacı | Özellik önem sıralaması |
+
+| Maç Sonucu Tahmini |
+|---|
+| Kullanıcıdan maç istatistiklerini alır, tahmin sonucu ve iki sınıfın olasılıklarını gösterir |
 
 ## Kurulum
 

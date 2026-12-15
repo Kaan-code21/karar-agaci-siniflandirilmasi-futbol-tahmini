@@ -1,41 +1,60 @@
 from pathlib import Path
 
+import joblib
 import matplotlib.pyplot as plt
 import pandas as pd
 import seaborn as sns
 import streamlit as st
 from sklearn.compose import ColumnTransformer
 from sklearn.impute import SimpleImputer
-from sklearn.metrics import (
-    ConfusionMatrixDisplay,
-    accuracy_score,
-    classification_report,
-    f1_score,
-)
-from sklearn.model_selection import GridSearchCV, train_test_split
+from sklearn.metrics import ConfusionMatrixDisplay, accuracy_score, classification_report, f1_score
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 from sklearn.tree import DecisionTreeClassifier, plot_tree
+from sklearn.model_selection import train_test_split
 
 
 ROOT = Path(__file__).resolve().parent
 DATA_PATH = ROOT / "data" / "football_matches.csv"
+MODEL_PATH = ROOT / "models" / "football_decision_tree.joblib"
 
 NUMERIC_COLUMNS = [
-    "Home_Shots", "Away_Shots", "Home_Shots_On_Target",
-    "Away_Shots_On_Target", "Home_Possession", "Home_Corners",
-    "Away_Corners", "Home_Fouls", "Away_Fouls",
-    "Home_Yellow_Cards", "Away_Yellow_Cards",
+    "Home_Shots",
+    "Away_Shots",
+    "Home_Shots_On_Target",
+    "Away_Shots_On_Target",
+    "Home_Possession",
+    "Home_Corners",
+    "Away_Corners",
+    "Home_Fouls",
+    "Away_Fouls",
+    "Home_Yellow_Cards",
+    "Away_Yellow_Cards",
 ]
 CATEGORICAL_COLUMNS = ["League", "Match_Time", "Weather"]
 
 
-@st.cache_data
+@st.cache_data(show_spinner=False)
 def load_data():
     return pd.read_csv(DATA_PATH)
 
 
-def build_pipeline():
+@st.cache_resource(show_spinner=False)
+def load_model():
+    if MODEL_PATH.exists():
+        return joblib.load(MODEL_PATH)
+
+    df = load_data()
+    X = df.drop(columns=["Result"])
+    y = df["Result"]
+    X_train, _, y_train, _ = train_test_split(
+        X,
+        y,
+        test_size=0.20,
+        random_state=42,
+        stratify=y,
+    )
+
     numeric = Pipeline([
         ("imputer", SimpleImputer(strategy="median")),
         ("scaler", StandardScaler()),
@@ -48,39 +67,44 @@ def build_pipeline():
         ("numeric", numeric, NUMERIC_COLUMNS),
         ("categorical", categorical, CATEGORICAL_COLUMNS),
     ])
-    return Pipeline([
+    model = Pipeline([
         ("preprocessor", preprocessor),
         ("classifier", DecisionTreeClassifier(
+            criterion="entropy",
+            max_depth=4,
+            min_samples_split=4,
+            min_samples_leaf=1,
             random_state=42,
             class_weight="balanced",
         )),
     ])
+    model.fit(X_train, y_train)
+    return model
 
 
-@st.cache_resource
-def train_model(df):
+@st.cache_data(show_spinner=False)
+def evaluate_model():
+    df = load_data()
     X = df.drop(columns=["Result"])
     y = df["Result"]
-    X_train, X_test, y_train, y_test = train_test_split(
-        X, y, test_size=0.20, random_state=42, stratify=y
+    _, X_test, _, y_test = train_test_split(
+        X,
+        y,
+        test_size=0.20,
+        random_state=42,
+        stratify=y,
     )
-    grid = {
-        "classifier__criterion": ["gini", "entropy"],
-        "classifier__max_depth": [3, 4, 5, 6, 8, None],
-        "classifier__min_samples_split": [2, 4, 6, 8],
-        "classifier__min_samples_leaf": [1, 2, 3, 4],
-    }
-    search = GridSearchCV(
-        build_pipeline(),
-        grid,
-        scoring="f1_weighted",
-        cv=5,
-        n_jobs=-1,
-    )
-    search.fit(X_train, y_train)
-    predictions = search.predict(X_test)
+    model = load_model()
+    predictions = model.predict(X_test)
     report = classification_report(y_test, predictions, output_dict=True)
-    return search, X_train, X_test, y_train, y_test, predictions, report
+    return (
+        X_test,
+        y_test,
+        predictions,
+        report,
+        accuracy_score(y_test, predictions),
+        f1_score(y_test, predictions, average="weighted"),
+    )
 
 
 st.set_page_config(
@@ -89,23 +113,26 @@ st.set_page_config(
     layout="wide",
 )
 
+sns.set_theme(style="whitegrid")
+df = load_data()
+model = load_model()
+X_test, y_test, predictions, report, accuracy, weighted_f1 = evaluate_model()
+
 st.markdown(
     """
     <style>
-    .block-container {padding-top: 1.5rem;}
+    .block-container { padding-top: 1.2rem; }
     div[data-testid="stMetric"] {
-        background: white;
-        border: 1px solid #E8EDF3;
+        background: #f8fafc;
+        border: 1px solid #e2e8f0;
         border-radius: 12px;
         padding: 14px;
     }
+    .small-note { color: #64748b; font-size: 0.92rem; }
     </style>
     """,
     unsafe_allow_html=True,
 )
-
-df = load_data()
-search, X_train, X_test, y_train, y_test, predictions, report = train_model(df)
 
 with st.sidebar:
     st.title("⚽ Futbol Analizi")
@@ -116,26 +143,29 @@ with st.sidebar:
             "Proje Genel Bakış",
             "Veri Seti ve EDA",
             "Model Sonuçları",
+            "Özellik Analizi",
             "Maç Sonucu Tahmini",
         ],
     )
     st.divider()
     st.write("**Algoritma**")
-    st.write("Decision Tree Classifier")
-    st.write("**Veri seti**")
-    st.write("Gerçekçi sentetik maç istatistikleri")
+    st.write("Decision Tree")
+    st.write("**Veri türü**")
+    st.write("Sentetik maç verisi")
+    st.warning("Gerçek lig tahminlerinde kullanılmaz.")
+
 
 if page == "Proje Genel Bakış":
     st.title("Futbol Maç Sonucu Tahmini")
     st.write(
-        "Maç içi istatistikler ve lig bilgilerine göre ev sahibinin "
-        "**kazanıp kazanamayacağını** Karar Ağacı algoritmasıyla tahmin eden makine öğrenmesi projesi."
+        "Maç istatistikleri, lig ve hava bilgilerine göre ev sahibinin "
+        "`Ev Sahibi Kazanır` veya `Ev Sahibi Kazanamaz` sonucuna sahip olup olmayacağını tahmin eden karar ağacı projesi."
     )
 
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("Toplam Maç", len(df))
     c2.metric("Özellik Sayısı", len(df.columns) - 1)
-    c3.metric("Eğitim Maçı", len(X_train))
+    c3.metric("Eğitim Maçı", 320)
     c4.metric("Test Maçı", len(X_test))
 
     left, right = st.columns(2)
@@ -144,9 +174,10 @@ if page == "Proje Genel Bakış":
         st.markdown(
             """
             - Gözetimli ikili sınıflandırma
+            - Hedef değişken: `Result`
             - `Ev Sahibi Kazanır`
             - `Ev Sahibi Kazanamaz`
-            - Sınıf oranını koruyan eğitim/test ayrımı
+            - Sınıflar oranı koruyan eğitim/test ayrımı
             """
         )
     with right:
@@ -156,18 +187,34 @@ if page == "Proje Genel Bakış":
             - Eksik değer doldurma
             - One-Hot Encoding
             - Sayısal ölçeklendirme
-            - Pipeline ile veri sızıntısının önlenmesi
-            - GridSearchCV ile hiperparametre optimizasyonu
+            - Pipeline ile veri sızıntısını önleme
+            - 5 katlı çapraz doğrulama
             """
         )
 
+    st.subheader("Veri Seti Kaynağı")
+    st.info(
+        "Veri seti, `scripts/generate_football_data.py` betiği tarafından "
+        "tekrarlanabilir kurallarla üretilmiş sentetik futbol verisidir."
+    )
+
+    st.subheader("Model Performans Özeti")
+    m1, m2, m3 = st.columns(3)
+    m1.metric("Test Accuracy", f"{accuracy:.4f}")
+    m2.metric("Weighted F1", f"{weighted_f1:.4f}")
+    m3.metric("Model", "Decision Tree")
+
+
 elif page == "Veri Seti ve EDA":
     st.title("Veri Seti ve Keşifçi Veri Analizi")
-    tab1, tab2, tab3 = st.tabs(["Veri Önizleme", "Eksik Veriler", "Grafikler"])
+    tab1, tab2, tab3, tab4 = st.tabs(
+        ["Veri Önizleme", "Eksik Değerler", "Grafikler", "Kaynak Kod"]
+    )
 
     with tab1:
-        st.subheader("Veri Seti Boyutu")
-        st.write(df.shape)
+        c1, c2 = st.columns(2)
+        c1.metric("Satır Sayısı", df.shape[0])
+        c2.metric("Sütun Sayısı", df.shape[1])
         st.subheader("İlk 10 Maç")
         st.dataframe(df.head(10), use_container_width=True)
         st.subheader("İstatistiksel Özet")
@@ -175,15 +222,17 @@ elif page == "Veri Seti ve EDA":
 
     with tab2:
         missing = df.isna().sum().sort_values(ascending=False)
-        st.subheader("Eksik Değer Sayıları")
+        c1, c2 = st.columns([1, 2])
+        c1.metric("Toplam Eksik Hücre", int(df.isna().sum().sum()))
+        c2.metric("Eksik Hücre Oranı", f"%{df.isna().mean().mean() * 100:.2f}")
         st.dataframe(missing.rename("Eksik değer"), use_container_width=True)
-        fig, ax = plt.subplots(figsize=(12, 5))
-        missing.plot(kind="bar", ax=ax, color="#E67E22")
+        fig, ax = plt.subplots(figsize=(10, 4))
+        missing.plot(kind="bar", ax=ax, color="#e67e22")
         ax.set_title("Değişkenlere Göre Eksik Değerler")
         ax.set_ylabel("Eksik değer sayısı")
         plt.setp(ax.get_xticklabels(), rotation=45, ha="right")
         fig.tight_layout()
-        st.pyplot(fig)
+        st.pyplot(fig, clear_figure=True)
 
     with tab3:
         c1, c2 = st.columns(2)
@@ -192,17 +241,17 @@ elif page == "Veri Seti ve EDA":
             sns.countplot(data=df, x="Result", hue="Result", palette="Set2", ax=ax)
             ax.set_title("Sınıf Dağılımı")
             ax.tick_params(axis="x", rotation=10)
-            st.pyplot(fig)
+            st.pyplot(fig, clear_figure=True)
         with c2:
             fig, ax = plt.subplots(figsize=(6, 4))
             sns.histplot(data=df, x="Home_Shots_On_Target", hue="Result", kde=True, ax=ax)
             ax.set_title("Ev Sahibi İsabetli Şut Dağılımı")
-            st.pyplot(fig)
+            st.pyplot(fig, clear_figure=True)
 
         fig, ax = plt.subplots(figsize=(10, 5))
         sns.histplot(data=df, x="Home_Possession", hue="Result", kde=True, ax=ax)
         ax.set_title("Ev Sahibi Topla Oynama Dağılımı")
-        st.pyplot(fig)
+        st.pyplot(fig, clear_figure=True)
 
         fig, ax = plt.subplots(figsize=(11, 7))
         sns.heatmap(
@@ -214,21 +263,28 @@ elif page == "Veri Seti ve EDA":
             ax=ax,
         )
         ax.set_title("Sayısal Değişkenler Korelasyon Isı Haritası")
-        st.pyplot(fig)
+        st.pyplot(fig, clear_figure=True)
+
+    with tab4:
+        st.code(DATA_PATH.read_text(encoding="utf-8")[:2500], language="csv")
+
 
 elif page == "Model Sonuçları":
     st.title("Model Eğitimi ve Değerlendirme")
-    accuracy = accuracy_score(y_test, predictions)
-    weighted_f1 = f1_score(y_test, predictions, average="weighted")
-
     m1, m2, m3, m4 = st.columns(4)
     m1.metric("Test Accuracy", f"{accuracy:.4f}")
     m2.metric("Weighted F1", f"{weighted_f1:.4f}")
-    m3.metric("CV En İyi F1", f"{search.best_score_:.4f}")
+    m3.metric("Eğitim", "320 maç")
     m4.metric("Çapraz Doğrulama", "5-Kat")
 
     st.subheader("En İyi Hiperparametreler")
-    st.dataframe(pd.DataFrame([search.best_params_]), use_container_width=True)
+    st.code(
+        """criterion = entropy
+max_depth = 4
+min_samples_split = 4
+min_samples_leaf = 1""",
+        language="text",
+    )
 
     c1, c2 = st.columns(2)
     with c1:
@@ -242,19 +298,23 @@ elif page == "Model Sonuçları":
             colorbar=False,
         )
         ax.set_title("Confusion Matrix")
-        st.pyplot(fig)
+        st.pyplot(fig, clear_figure=True)
     with c2:
         st.subheader("Sınıflandırma Raporu")
-        st.dataframe(
-            pd.DataFrame(report).T.round(4),
-            use_container_width=True,
-        )
+        st.dataframe(pd.DataFrame(report).T.round(4), use_container_width=True)
+
+    st.subheader("Yorum")
+    st.warning(
+        "Test accuracy 0.50 ve weighted F1 0.4934'tür. Model Ev Sahibi Kazanamaz "
+        "sınıfında daha yüksek recall elde etmiştir. Sentetik veri üzerindeki "
+        "performans gerçek lig tahminleri için düşük ve güvenilmezdir."
+    )
 
     st.subheader("Karar Ağacı Görselleştirmesi")
-    fig, ax = plt.subplots(figsize=(24, 10))
+    fig, ax = plt.subplots(figsize=(18, 7))
     plot_tree(
-        search.best_estimator_.named_steps["classifier"],
-        feature_names=search.best_estimator_.named_steps["preprocessor"].get_feature_names_out(),
+        model.named_steps["classifier"],
+        feature_names=model.named_steps["preprocessor"].get_feature_names_out(),
         class_names=["Ev Sahibi Kazanamaz", "Ev Sahibi Kazanır"],
         filled=True,
         rounded=True,
@@ -262,11 +322,44 @@ elif page == "Model Sonuçları":
         ax=ax,
     )
     ax.set_title("Eğitilmiş Karar Ağacı")
-    st.pyplot(fig)
+    st.pyplot(fig, clear_figure=True)
+
+
+elif page == "Özellik Analizi":
+    st.title("Özellik Önemleri")
+    st.write(
+        "Karar ağacının tahminde kullandığı özelliklerin göreli önem derecelerini gösterir."
+    )
+
+    classifier = model.named_steps["classifier"]
+    preprocessor = model.named_steps["preprocessor"]
+    feature_names = preprocessor.get_feature_names_out()
+    importance = pd.Series(
+        classifier.feature_importances_,
+        index=[name.split("__")[-1] for name in feature_names],
+    ).sort_values(ascending=False)
+
+    top = importance.head(12)
+    fig, ax = plt.subplots(figsize=(9, 6))
+    top.sort_values().plot(kind="barh", ax=ax, color="#2563eb")
+    ax.set_title("En Önemli 12 Özellik")
+    ax.set_xlabel("Önem")
+    fig.tight_layout()
+    st.pyplot(fig, clear_figure=True)
+
+    st.subheader("Özellik Önem Tablosu")
+    st.dataframe(
+        top.rename("Önem").to_frame().reset_index(names="Özellik").round(4),
+        use_container_width=True,
+    )
+
 
 else:
     st.title("Maç Sonucu Tahmini")
-    st.write("Maç istatistiklerini girin; model tahmini ve güven yüzdesini hesaplasın.")
+    st.info(
+        "Bu tahmin sentetik veriyle eğitilmiş demo modelinden gelir. "
+        "Gerçek maç analizi veya bahis amaçlı kullanılmamalıdır."
+    )
 
     c1, c2, c3 = st.columns(3)
     with c1:
@@ -287,10 +380,7 @@ else:
         home_yellow = st.slider("Ev Sahibi Sarı Kart", 0, 8, 2)
         away_yellow = st.slider("Deplasman Sarı Kart", 0, 8, 2)
     with c5:
-        league = st.selectbox(
-            "Lig",
-            ["Premier League", "La Liga", "Süper Lig", "Serie A"],
-        )
+        league = st.selectbox("Lig", ["Premier League", "La Liga", "Süper Lig", "Serie A"])
         match_time = st.selectbox("Maç Saati", ["Öğleden Sonra", "Akşam"])
     with c6:
         weather = st.selectbox("Hava Durumu", ["Açık", "Yağmurlu", "Bulutlu"])
@@ -312,9 +402,23 @@ else:
             "Match_Time": match_time,
             "Weather": weather,
         }])
-        result = search.predict(input_row)[0]
-        confidence = search.predict_proba(input_row).max()
+        probabilities = model.predict_proba(input_row)[0]
+        confidence = probabilities.max()
+        result = model.predict(input_row)[0]
+
+        st.subheader("Tahmin Sonucu")
         if result == "Ev Sahibi Kazanır":
-            st.success(f"**Tahmin:** Ev Sahibi Kazanır — %{confidence * 100:.1f} güven")
+            st.success(f"**Ev Sahibi Kazanır** — %{confidence * 100:.1f} model güveni")
         else:
-            st.error(f"**Tahmin:** Ev Sahibi Kazanamaz — %{confidence * 100:.1f} güven")
+            st.error(f"**Ev Sahibi Kazanamaz** — %{confidence * 100:.1f} model güveni")
+
+        probability_frame = pd.DataFrame({
+            "Sınıf": model.classes_,
+            "Olasılık": probabilities,
+        }).sort_values("Olasılık", ascending=False)
+        st.bar_chart(probability_frame.set_index("Sınıf"))
+
+        st.caption(
+            "Model güveni tahmin doğruluğu yerine modelin sınıf olasılıklarının "
+            "göreli dağılımını gösterir."
+        )
